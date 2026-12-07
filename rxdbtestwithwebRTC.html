@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>RxDB WebRTC P2P Sync Test</title>
+  <style>
+    body { font-family: system-ui, sans-serif; padding: 30px; background: #f8f9fa; max-width: 500px; margin: 0 auto; }
+    .card { background: white; padding: 24px; border-radius: 12px; box-shadow: 0 4px 12px rgba(0,0,0,0.1); }
+    .input-group { display: flex; gap: 8px; margin-bottom: 20px; }
+    input { flex: 1; padding: 10px; border: 1px solid #ccc; border-radius: 6px; font-size: 16px; }
+    button { padding: 10px 18px; background: #1a73e8; color: white; border: none; border-radius: 6px; font-size: 16px; cursor: pointer; }
+    button:hover { background: #1557b0; }
+    ul { list-style-type: none; padding: 0; margin: 0; }
+    li { padding: 10px 14px; border-bottom: 1px solid #eee; display: flex; justify-content: space-between; }
+    li:last-child { border-bottom: none; }
+    .status { font-size: 13px; color: #666; margin-top: 15px; text-align: center; }
+  </style>
+</head>
+<body>
+
+  <div class="card">
+    <h2>🌐 WebRTC P2P Sync Test</h2>
+    <p style="font-size: 14px; color: #555;">Open this file in <b>Incognito</b> or on a <b>second device</b> to test WebRTC replication!</p>
+
+    <div class="input-group">
+      <input type="text" id="itemInput" placeholder="Enter a string..." />
+      <button id="addBtn">Add Item</button>
+    </div>
+
+    <ul id="itemList"><li>Loading items...</li></ul>
+    <div class="status" id="status">Connecting to Nostr Relays...</div>
+  </div>
+
+  <script type="module">
+    import { createRxDatabase } from 'https://esm.sh/rxdb';
+    import { getRxStorageDexie } from 'https://esm.sh/rxdb/plugins/storage-dexie';
+    import { replicateWebRTC, getConnectionHandlerNostr } from 'https://esm.sh/rxdb/plugins/replication-webrtc';
+
+    const itemSchema = {
+      title: 'item schema',
+      version: 0,
+      primaryKey: 'id',
+      type: 'object',
+      properties: {
+        id: { type: 'string', maxLength: 100 },
+        text: { type: 'string' },
+        timestamp: { type: 'number' }
+      },
+      required: ['id', 'text', 'timestamp']
+    };
+
+    async function initApp() {
+      const statusEl = document.getElementById('status');
+      
+      try {
+        // 1. Initialize IndexedDB Storage
+        const db = await createRxDatabase({
+          name: 'rxdb_webrtc_p2p_db',
+          storage: getRxStorageDexie()
+        });
+
+        await db.addCollections({
+          items: { schema: itemSchema }
+        });
+
+        // 2. Configure WebRTC Replication over Nostr Relays
+        const replicationPool = await replicateWebRTC({
+          collection: db.items,
+          topic: 'my-classroom-test-room-101', // Room identifier
+          connectionHandlerCreator: getConnectionHandlerNostr({
+            relays: [
+              'wss://nos.lol',
+              'wss://relay.primal.net',
+              'wss://nostr.mom'
+            ]
+          }),
+          pull: {},
+          push: {}
+        });
+
+        statusEl.textContent = '✅ Connected to Nostr Relays! Waiting for peers...';
+
+        // Log pool events or errors
+        replicationPool.error$.subscribe(err => {
+          console.warn('Replication notice:', err);
+        });
+
+        // 3. Render List Reactively
+        db.items.find({ sort: [{ timestamp: 'asc' }] }).$.subscribe(items => {
+          const listEl = document.getElementById('itemList');
+          listEl.innerHTML = '';
+          
+          if (items.length === 0) {
+            listEl.innerHTML = '<li style="color: #999;">No items yet. Add one!</li>';
+            return;
+          }
+
+          items.forEach(doc => {
+            const li = document.createElement('li');
+            li.textContent = doc.text;
+            listEl.appendChild(li);
+          });
+        });
+
+        // 4. Input Handlers
+        const inputEl = document.getElementById('itemInput');
+        const addBtn = document.getElementById('addBtn');
+
+        async function addItem() {
+          const val = inputEl.value.trim();
+          if (!val) return;
+
+          await db.items.insert({
+            id: Date.now().toString(),
+            text: val,
+            timestamp: Date.now()
+          });
+
+          inputEl.value = '';
+        }
+
+        addBtn.addEventListener('click', addItem);
+        inputEl.addEventListener('keypress', (e) => {
+          if (e.key === 'Enter') addItem();
+        });
+
+      } catch (err) {
+        console.error('Init Error:', err);
+        statusEl.textContent = '❌ Error: ' + err.message;
+      }
+    }
+
+    initApp();
+  </script>
+</body>
+</html>
