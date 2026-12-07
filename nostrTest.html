@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Nostr Ephemeral Event Test</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 600px; margin: 40px auto; padding: 20px; line-height: 1.5; }
+    .card { border: 1px solid #ccc; border-radius: 8px; padding: 20px; background: #f9f9f9; }
+    .btn { background: #0066cc; color: white; border: none; padding: 12px 20px; border-radius: 6px; font-size: 16px; cursor: pointer; }
+    .btn:hover { background: #0052a3; }
+    .badge { display: inline-block; padding: 4px 8px; border-radius: 4px; font-weight: bold; font-size: 12px; }
+    .teacher { background: #e3f2fd; color: #0d47a1; }
+    .student { background: #e8f5e9; color: #1b5e20; }
+    #log { background: #111; color: #00ff66; padding: 12px; border-radius: 6px; font-family: monospace; font-size: 13px; height: 180px; overflow-y: auto; margin-top: 15px; }
+  </style>
+</head>
+<body>
+
+  <div class="card">
+    <h2>🎵 Nostr Ephemeral Song Sync Test</h2>
+    <p>Role: <span id="roleBadge" class="badge">Detecting...</span></p>
+    <div id="status" style="color: #666; font-size: 14px;">Connecting to Nostr relays...</div>
+
+    <!-- TEACHER VIEW -->
+    <div id="teacherUI" style="display: none; margin-top: 20px;">
+      <button id="sendBtn" class="btn">Broadcast Random Song ID 🚀</button>
+      <p style="font-size: 13px; color: #666;">Publishes an ephemeral Nostr event (Kind 25050) to public relays.</p>
+    </div>
+
+    <!-- STUDENT VIEW -->
+    <div id="studentUI" style="display: none; margin-top: 20px;">
+      <h3>Latest Song Received:</h3>
+      <div id="songDisplay" style="font-size: 42px; font-weight: bold; color: #0066cc;">Waiting for teacher...</div>
+    </div>
+
+    <h3>Debug Event Log</h3>
+    <div id="log"></div>
+  </div>
+
+  <script type="module">
+    import { generateSecretKey, getPublicKey, finalizeEvent } from 'https://esm.sh/nostr-tools@2.10.2';
+
+    // 1. Detect Role from URL (?student=true)
+    const urlParams = new URLSearchParams(window.location.search);
+    const isStudent = urlParams.get('student') === 'true';
+
+    const roleBadge = document.getElementById('roleBadge');
+    const teacherUI = document.getElementById('teacherUI');
+    const studentUI = document.getElementById('studentUI');
+    const statusEl = document.getElementById('status');
+    const logEl = document.getElementById('log');
+
+    if (isStudent) {
+      roleBadge.textContent = 'STUDENT 🎓';
+      roleBadge.className = 'badge student';
+      studentUI.style.display = 'block';
+    } else {
+      roleBadge.textContent = 'TEACHER 👨‍🏫';
+      roleBadge.className = 'badge teacher';
+      teacherUI.style.display = 'block';
+    }
+
+    function log(msg) {
+      const div = document.createElement('div');
+      div.textContent = `[${new Date().toLocaleTimeString()}] ${msg}`;
+      logEl.appendChild(div);
+      logEl.scrollTop = logEl.scrollHeight;
+    }
+
+    // 2. Configure Nostr Relays & Keys
+    const RELAYS = [
+      'wss://nos.lol',
+      'wss://relay.primal.net',
+      'wss://relay.damus.io'
+    ];
+    const TOPIC = 'classroom-song-sync-room-101';
+    const sk = generateSecretKey();
+    const pk = getPublicKey(sk);
+
+    const sockets = [];
+    let connectedCount = 0;
+
+    RELAYS.forEach(url => {
+      const ws = new WebSocket(url);
+
+      ws.onopen = () => {
+        connectedCount++;
+        statusEl.textContent = `Connected to ${connectedCount}/${RELAYS.length} relays!`;
+        log(`Connected to relay: ${url}`);
+
+        // Students subscribe to Ephemeral Event Kind 25050 tagged with room topic
+        if (isStudent) {
+          const subFilter = [
+            "REQ",
+            "sub-classroom-song",
+            {
+              kinds: [25050],
+              "#t": [TOPIC],
+              since: Math.floor(Date.now() / 1000) - 10
+            }
+          ];
+          ws.send(JSON.stringify(subFilter));
+          log(`Subscribed to topic: ${TOPIC}`);
+        }
+      };
+
+      ws.onmessage = (event) => {
+        try {
+          const msg = JSON.parse(event.data);
+          // Nostr subscription event payload: ["EVENT", subId, eventObj]
+          if (msg[0] === 'EVENT' && msg[2]) {
+            const ev = msg[2];
+            const data = JSON.parse(ev.content);
+            log(`Received ephemeral event (Kind ${ev.kind}): ${ev.content}`);
+            
+            if (data.newSongId !== undefined) {
+              document.getElementById('songDisplay').textContent = `Song #${data.newSongId}`;
+            }
+          }
+        } catch (e) {
+          // Ignore non-JSON relay control messages
+        }
+      };
+
+      ws.onerror = () => log(`Error connecting to ${url}`);
+      sockets.push(ws);
+    });
+
+    // 3. Teacher Broadcast Handler
+    if (!isStudent) {
+      document.getElementById('sendBtn').addEventListener('click', () => {
+        const randomSongId = Math.floor(Math.random() * 9000) + 1000;
+
+        // Construct Ephemeral Event (Kind 25050: 20000-29999 range discarded by relays after delivery)
+        const eventTemplate = {
+          kind: 25050,
+          created_at: Math.floor(Date.now() / 1000),
+          tags: [['t', TOPIC]],
+          content: JSON.stringify({ newSongId: randomSongId })
+        };
+
+        const signedEvent = finalizeEvent(eventTemplate, sk);
+        const pubMsg = JSON.stringify(["EVENT", signedEvent]);
+
+        // Publish to all open WebSocket relays
+        sockets.forEach(ws => {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(pubMsg);
+          }
+        });
+
+        log(`Broadcasted new song ID: ${randomSongId}`);
+      });
+    }
+  </script>
+</body>
+</html>
