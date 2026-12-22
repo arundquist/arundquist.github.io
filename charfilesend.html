@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="en">
+    <head>
+        <meta charset="UTF-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        <title>Char share files</title> 
+    </head>
+    <body>
+        <input type="password" id="password"/>
+        <input type="file" id="fileInput" /><button id="cancelButton">Cancel</button>
+        <div>
+            <textarea id="log" rows="10" cols="50" readonly></textarea>
+        </div>
+        <div>
+            <ul id="user-list"></ul>
+        </div>
+        <div>
+            <input type="slider" id="progressSlider" min="0" max="100" value="0">
+        </div>
+<script type="module">
+import {joinRoom} from 'https://esm.run/trystero'
+const passwordInput = document.getElementById('password');
+passwordInput.addEventListener('change', joinRoomWithPassword);
+let room=null;
+let userId, peerId;
+let files=null;
+async function joinRoomWithPassword(){
+    const password = passwordInput.value;
+    room=joinRoom({appId: 'charTransfer&&&', 
+                   password, 
+                   maxUsers: 2,
+                   maxReceiveBytes: 1000 * 1024 ** 2}, "transfer");
+    ({userId, peerId} = await room.getSelf());
+    files = room.makeAction('file');
+    // Inspect size and metadata before payload bytes are transmitted
+    files.onReceive(({byteLength, metadata, userId, signal}) => {
+        if (byteLength > 1000 * 1024 ** 2) return false
+        return askToAcceptFile({from: userId, name: metadata.name, byteLength, signal})
+    })
+
+    files.onReceiveProgress((progress, {userId, metadata}) => {
+        updateProgress(userId, metadata.id, progress)
+    })
+
+    files.onMessage((bytes, {userId, metadata}) => {
+        const blob = new Blob([bytes], {type: metadata.type})
+        const url = URL.createObjectURL(blob)
+        showDownload({from: userId, url, name: metadata.name, size: blob.size})
+    })
+    log.textContent = `User ID: ${userId}\nPeer ID: ${peerId}\nReady to send/receive files.`;
+    room.onUserJoin(({userId}) => {
+        const li = document.createElement('li')
+        li.textContent = `User joined: ${userId}`
+
+        userList.appendChild(li)
+    })
+
+}
+
+// const room = joinRoom({appId: 'charTransfer&&&'}, "transfer");
+// const {userId, peerId} = await room.getSelf()
+//   import {joinRoom} from 'trystero'
+const fileInput = document.getElementById('fileInput');
+const cancelButton = document.getElementById('cancelButton');
+const log = document.getElementById('log');
+const userList = document.getElementById('user-list');
+const progressSlider = document.getElementById('progressSlider');
+// log.textContent = `User ID: ${userId}\nPeer ID: ${peerId}\nReady to send/receive files.`;
+// const files = room.makeAction('file')
+
+
+// // Inspect size and metadata before payload bytes are transmitted
+// files.onReceive(({byteLength, metadata, userId, signal}) => {
+//   if (byteLength > 100 * 1024 ** 2) return false
+//   return askToAcceptFile({from: userId, name: metadata.name, byteLength, signal})
+// })
+
+// files.onReceiveProgress((progress, {userId, metadata}) => {
+//   updateProgress(userId, metadata.id, progress)
+// })
+
+// files.onMessage((bytes, {userId, metadata}) => {
+//   const blob = new Blob([bytes], {type: metadata.type})
+//   const url = URL.createObjectURL(blob)
+//   showDownload({from: userId, url, name: metadata.name, size: blob.size})
+// })
+
+fileInput.onchange = async () => {
+    if (!room) {
+        alert('Please join the room first by entering a password.');
+        return;
+    }
+  const file = fileInput.files?.[0]
+  if (!file) return
+
+  const controller = new AbortController()
+  cancelButton.onclick = () => controller.abort()
+
+  try {
+    await files.send(file, {
+      metadata: {id: crypto.randomUUID(), name: file.name, type: file.type},
+      onProgress: (progress, {userId}) => showSendingProgress(userId, progress),
+      signal: controller.signal
+    })
+  } catch (err) {
+    // err.kind: 'rejected' | 'disconnected' | 'timeout' | 'aborted'
+    if (err.kind !== 'aborted') showTransferError(err)
+  }
+}
+
+function askToAcceptFile({from, name, byteLength, signal}) {
+  return new Promise((resolve, reject) => {
+    const accept = confirm(`User ${from} wants to send you a file "${name}" (${byteLength} bytes). Accept?`)
+    if (accept) resolve(true)
+    else reject(new Error('User rejected the file transfer'))
+  })
+}
+
+function showSendingProgress(userId, progress) {
+//   console.log(`Sending to ${userId}: ${progress}%`)
+  progressSlider.value = progress
+}
+
+function updateProgress(userId, fileId, progress) {
+//   console.log(`Receiving from ${userId} (file ${fileId}): ${progress}%`)
+  progressSlider.value = progress
+}
+
+function showDownload({from, url, name, size}) {
+  const link = document.createElement('a')
+  link.href = url
+  link.download = name
+  link.textContent = `Download "${name}" (${size} bytes) from ${from}` 
+  document.body.appendChild(link)
+}
+
+function showTransferError(err) {
+  console.error('File transfer error:', err)
+  alert(`File transfer error: ${err.message}`)
+};
+</script>
+    </body>
